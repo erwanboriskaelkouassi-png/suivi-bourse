@@ -1,5 +1,6 @@
 from io import StringIO
 
+import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
@@ -182,5 +183,70 @@ detail = pd.DataFrame(
     }
 )
 st.line_chart(detail)
+
+# --- 5. Corrélation entre les actions ---
+st.subheader("Corrélation des rendements")
+if cours.shape[1] >= 2:
+    st.dataframe(rendements.corr().round(2), use_container_width=True)
+    st.caption("1 = les deux actions évoluent ensemble, 0 = aucun lien, -1 = sens opposés.")
+else:
+    st.info("Choisis au moins deux actions pour voir leur corrélation.")
+
+# --- 6. Bêta par rapport à un indice (régression linéaire) ---
+st.subheader("Bêta par rapport à un indice")
+INDICES = {
+    "S&P 500": "^GSPC",
+    "CAC 40": "^FCHI",
+    "DAX": "^GDAXI",
+    "NASDAQ 100": "^NDX",
+}
+nom_indice = st.selectbox("Indice de référence", list(INDICES))
+
+
+@st.cache_data(ttl=300)
+def charger_indice(symbole, periode):
+    donnees = yf.download(symbole, period=periode, auto_adjust=True, progress=False)
+    prix = donnees["Close"]
+    if isinstance(prix, pd.DataFrame):  # selon la version de yfinance
+        prix = prix.iloc[:, 0]
+    return prix
+
+
+rendements_indice = charger_indice(INDICES[nom_indice], periode).pct_change()
+
+lignes = []
+paires_par_action = {}
+for t in rendements.columns:
+    # on aligne les dates de l'action et de l'indice
+    paires = pd.concat(
+        [rendements[t], rendements_indice], axis=1, keys=["action", "indice"]
+    ).dropna()
+    if len(paires) < 10:
+        continue
+    # régression : rendement action = alpha + bêta x rendement indice
+    beta, alpha = np.polyfit(paires["indice"], paires["action"], 1)
+    r2 = paires["indice"].corr(paires["action"]) ** 2
+    paires_par_action[t] = paires
+    lignes.append(
+        {
+            "Entreprise": catalogue.get(t, t),
+            "Bêta": beta,
+            "Alpha annualisé (%)": alpha * 252 * 100,
+            "R²": r2,
+        }
+    )
+
+if lignes:
+    tableau_beta = pd.DataFrame(lignes, index=[t for t in paires_par_action])
+    st.dataframe(tableau_beta.round(2), use_container_width=True)
+    st.caption(
+        "Bêta > 1 : l'action amplifie les mouvements de l'indice ; "
+        "bêta < 1 : elle les amortit. R² : part de ses variations expliquée par l'indice."
+    )
+    if choix in paires_par_action:
+        st.write(f"Rendements quotidiens de {catalogue.get(choix, choix)} contre {nom_indice}")
+        st.scatter_chart(paires_par_action[choix], x="indice", y="action")
+else:
+    st.info("Pas assez de données communes avec cet indice pour calculer le bêta.")
 
 st.caption("Données Yahoo Finance via yfinance, souvent différées de quelques minutes.")
